@@ -833,8 +833,19 @@ function openApi() {
   };
 }
 
+// Returns null for a URL that can't be parsed, which would otherwise throw
+// outside route()'s error handling and take the whole relay down.
+function requestUrl(req) {
+  try {
+    return new URL(req.url, "http://localhost");
+  } catch {
+    return null;
+  }
+}
+
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  const url = requestUrl(req);
+  if (!url) return json(res, 400, { error: "bad request" });
   route(req, res, url).catch((err) => {
     json(res, 500, { error: err.message || String(err) });
   });
@@ -843,7 +854,9 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ noServer: true });
 
 server.on("upgrade", (req, socket, head) => {
-  const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  socket.on("error", () => {}); // peer went away mid-upgrade: not fatal
+  const url = requestUrl(req);
+  if (!url) return socket.destroy();
   if (url.pathname === "/extension") {
     wss.handleUpgrade(req, socket, head, (ws) => {
       if (extensionSocket && extensionSocket.readyState === WebSocket.OPEN) {

@@ -129,6 +129,7 @@ async function pushConfig() {
       type: "config",
       relayUrl,
       token,
+      version: chrome.runtime.getManifest().version,
     });
   } catch {
     // offscreen may still be starting
@@ -162,7 +163,10 @@ async function handleRelayRaw(raw) {
 async function handleRelay(msg) {
   if (!msg || typeof msg !== "object") return;
   if (msg.type === "welcome") {
-    const patch = {};
+    // An open socket isn't enough: the relay sends welcome once it accepts us.
+    connected = true;
+    lastError = "";
+    const patch = { connected, lastError };
     if (msg.token && msg.token !== token) {
       token = msg.token;
       patch.token = token;
@@ -171,7 +175,7 @@ async function handleRelay(msg) {
       httpPort = msg.httpPort;
       patch.httpPort = httpPort;
     }
-    if (Object.keys(patch).length) chrome.storage.local.set(patch);
+    chrome.storage.local.set(patch);
     return;
   }
   if (msg.type === "pong" || msg.type === "ping") return;

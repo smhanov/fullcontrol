@@ -81,12 +81,12 @@ function connect() {
   socket.onmessage = (ev) => {
     chrome.runtime.sendMessage({ channel: "fc-relay", type: "message", data: ev.data });
   };
-  socket.onclose = () => {
+  socket.onclose = (ev) => {
     connecting = false;
     socket = null;
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     heartbeatTimer = null;
-    chrome.runtime.sendMessage({ channel: "fc-relay", type: "status", connected: false, lastError: "disconnected" });
+    chrome.runtime.sendMessage({ channel: "fc-relay", type: "status", connected: false, lastError: ev.code === 4001 ? "Relay refused the token" : "disconnected" });
     scheduleReconnect();
   };
   socket.onerror = () => {

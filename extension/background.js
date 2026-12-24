@@ -167,10 +167,6 @@ async function handleRelay(msg) {
     connected = true;
     lastError = "";
     const patch = { connected, lastError };
-    if (msg.token && msg.token !== token) {
-      token = msg.token;
-      patch.token = token;
-    }
     if (msg.httpPort) {
       httpPort = msg.httpPort;
       patch.httpPort = httpPort;

@@ -45,7 +45,7 @@ curl -sS "${AUTH[@]}" "$HOST/status"
 ```
 
 If `/health` fails: host/port/firewall wrong.  
-If health ok but `extensionConnected` is false: relay is up, Chrome extension is not connected. Tell the user to open Chrome and confirm the toolbar icon is green.  
+If health ok but `extensionConnected` is false: relay is up, Chrome extension is not connected. Tell the user to open Chrome and confirm the toolbar icon is green. If its popup says "Relay refused the token", they need to paste the relay's token there and click Save.  
 If `/status` is 401: token wrong.
 
 ## Loop (always)

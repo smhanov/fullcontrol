@@ -31,6 +31,7 @@ const pending = new Map();
 const agentClients = new Set();
 const eventLog = [];
 const MAX_EVENTS = 200;
+const HELLO_TIMEOUT_MS = 5000; // an /extension client must say hello by then
 
 // --- Concurrency: agent identity, tab leases, per-window write serialization ---
 // Multiple agents can drive the same browser. Rules:
@@ -337,7 +338,6 @@ function handleExtensionMessage(raw) {
     extensionSocket.send(
       JSON.stringify({
         type: "welcome",
-        token: TOKEN,
         httpPort: PORT,
         host: HOST,
       })
@@ -363,13 +363,19 @@ function handleExtensionMessage(raw) {
   }
 }
 
+// Constant-time. Hashing first gives both sides the same length.
+function tokenOk(provided) {
+  if (typeof provided !== "string" || !provided) return false;
+  const digest = (s) => crypto.createHash("sha256").update(s).digest();
+  return crypto.timingSafeEqual(digest(provided), digest(TOKEN));
+}
+
 function authOk(req, url) {
   const header = req.headers.authorization || "";
   const bearer = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   const q = url.searchParams.get("token") || "";
   const x = req.headers["x-fullcontrol-token"] || "";
-  const provided = bearer || q || x;
-  return provided && provided === TOKEN;
+  return tokenOk(bearer || q || x);
 }
 
 function json(res, status, body) {
@@ -853,30 +859,67 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocketServer({ noServer: true });
 
+// An unpaired extension retries every second, so log the first refusal only.
+let refusalLogged = false;
+function logRefusal() {
+  if (refusalLogged) return;
+  refusalLogged = true;
+  log("extension refused: wrong origin or token (paste the relay token into the extension popup)");
+}
+
+// Calls onAccepted if the first message is a hello with the relay token.
+// Otherwise closes the socket (4001) without sending anything.
+function requireHello(ws, onAccepted) {
+  const check = (raw) => {
+    clearTimeout(timer);
+    let msg = null;
+    try {
+      msg = JSON.parse(raw);
+    } catch {}
+    if (msg?.type === "hello" && tokenOk(msg.token)) return onAccepted(raw);
+    logRefusal();
+    ws.close(4001, "unauthorized");
+  };
+  const timer = setTimeout(check, HELLO_TIMEOUT_MS, "");
+  ws.once("message", (data) => check(data.toString()));
+  ws.once("close", () => clearTimeout(timer));
+}
+
 server.on("upgrade", (req, socket, head) => {
   socket.on("error", () => {}); // peer went away mid-upgrade: not fatal
   const url = requestUrl(req);
   if (!url) return socket.destroy();
   if (url.pathname === "/extension") {
+    // Browsers set Origin themselves, so a web page can't pose as an extension.
+    if (!/^chrome-extension:\/\/[a-p]{32}$/.test(req.headers.origin || "")) {
+      logRefusal();
+      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     wss.handleUpgrade(req, socket, head, (ws) => {
-      if (extensionSocket && extensionSocket.readyState === WebSocket.OPEN) {
-        try {
-          extensionSocket.close(4000, "replaced");
-        } catch {}
-      }
-      extensionSocket = ws;
-      log("extension connected");
-      ws.on("message", (data) => handleExtensionMessage(data.toString()));
-      ws.on("close", (code, reason) => {
-        if (extensionSocket === ws) extensionSocket = null;
-        log(
-          `extension disconnected (code=${code}${reason ? `, reason="${reason}"` : ""})`
-        );
-        pushEvent({ event: "extensionDisconnected" });
-        for (const [, p] of pending) p.reject(new Error("extension disconnected"));
-        pending.clear();
-      });
       ws.on("error", (err) => log("extension ws error", err.message));
+      requireHello(ws, (hello) => {
+        if (extensionSocket && extensionSocket.readyState === WebSocket.OPEN) {
+          try {
+            extensionSocket.close(4000, "replaced");
+          } catch {}
+        }
+        extensionSocket = ws;
+        refusalLogged = false;
+        log("extension connected");
+        ws.on("message", (data) => handleExtensionMessage(data.toString()));
+        ws.on("close", (code, reason) => {
+          if (extensionSocket === ws) extensionSocket = null;
+          log(
+            `extension disconnected (code=${code}${reason ? `, reason="${reason}"` : ""})`
+          );
+          pushEvent({ event: "extensionDisconnected" });
+          for (const [, p] of pending) p.reject(new Error("extension disconnected"));
+          pending.clear();
+        });
+        handleExtensionMessage(hello);
+      });
     });
     return;
   }

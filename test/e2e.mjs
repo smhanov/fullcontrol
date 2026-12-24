@@ -5,6 +5,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
+import WebSocket from "ws";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -126,8 +127,6 @@ function startChrome() {
   const chrome = findChrome();
   const args = [
     `--user-data-dir=${PROFILE}`,
-    `--disable-extensions-except=${EXT}`,
-    `--load-extension=${EXT}`,
     "--enable-unsafe-extension-debugging",
     "--no-first-run",
     "--no-default-browser-check",
@@ -164,6 +163,35 @@ function startChrome() {
     const s = d.toString();
     if (process.env.E2E_VERBOSE) process.stderr.write(`[chrome] ${s}`);
   });
+}
+
+async function cdp(method, params, wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+  const msg = await new Promise((res, rej) => {
+    ws.onmessage = (ev) => res(JSON.parse(ev.data));
+    ws.send(JSON.stringify({ id: 1, method, params }));
+    setTimeout(() => rej(new Error(`cdp timeout ${method}`)), 15000).unref();
+  });
+  ws.close();
+  if (msg.error) throw new Error(`${method}: ${msg.error.message}`);
+  return msg.result;
+}
+
+// Loads the extension and pairs it, like pasting the token into the popup.
+async function installExtension() {
+  const portFile = path.join(PROFILE, "DevToolsActivePort");
+  const [port, browserPath] = await waitFor(() => {
+    const lines = fs.readFileSync(portFile, "utf8").trim().split("\n");
+    return lines.length === 2 && lines;
+  }, 20000, 200, "chrome debug port");
+  const { id } = await cdp("Extensions.loadUnpacked", { path: EXT }, `ws://127.0.0.1:${port}${browserPath}`);
+  const sw = await waitFor(async () => {
+    const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
+    return targets.find((t) => t.type === "service_worker" && t.url.startsWith(`chrome-extension://${id}`));
+  }, 10000, 200, "extension service worker");
+  const values = { relayUrl: `ws://127.0.0.1:${PORT}/extension`, token };
+  await cdp("Extensions.setStorageItems", { id, storageArea: "local", values }, sw.webSocketDebuggerUrl);
 }
 
 async function cleanup() {
@@ -203,12 +231,13 @@ async function main() {
   log(`token ${token.slice(0, 8)}…`);
 
   startChrome();
+  await installExtension();
 
   await waitFor(async () => {
     const h = await fetch(`${BASE}/health`).then((r) => r.json());
     return h.extensionConnected;
   }, 45000, 400, "extension websocket");
-  // service worker / offscreen may flap once while storing the token
+  // service worker / offscreen may flap once while saving the settings
   await sleep(1500);
   await waitFor(async () => {
     const h = await fetch(`${BASE}/health`).then((r) => r.json());
@@ -234,7 +263,7 @@ async function main() {
 
   await check("navigate + wait", async () => {
     const r = await api("POST", `/tabs/${tab.id}/navigate`, { url: `${BASE}/fixture`, waitUntil: true });
-    tab = r.tab;
+    tab = r;
     if (!/fixture/.test(tab.url)) throw new Error(`unexpected url ${tab.url}`);
   });
 

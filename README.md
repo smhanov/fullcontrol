@@ -33,7 +33,12 @@ node server/index.js
 
 In Chrome: `chrome://extensions` → enable **Developer mode** → **Load unpacked** → select `extension/`.
 
-Click the toolbar icon. Status should be **Connected**. Copy the token (also written to `.token`).
+Pair the extension with the relay, once per browser profile:
+
+1. Copy the token from `.token`. The relay writes it on first start. If you set `FULLCONTROL_TOKEN`, use that instead.
+2. Click the toolbar icon, paste it into **Token** and click **Save**.
+
+The status should change to **Connected to relay**. The relay refuses an extension that doesn't have its token.
 
 Stock Google Chrome 137+ ignores `--load-extension`. Install with **Load unpacked**, or use the isolated launcher below.
 
@@ -43,7 +48,7 @@ Stock Google Chrome 137+ ignores `--load-extension`. Install with **Load unpacke
 ./scripts/launch-isolated.sh
 ```
 
-That uses a local Chrome-for-Testing binary under `.tools/` when present.
+That uses a local Chrome-for-Testing binary under `.tools/` when present. A new profile has to be paired too.
 
 ## Agent API
 
@@ -225,10 +230,11 @@ private copy of the skill, not in this public repo.
 
 ## Tests
 
-Runs a throwaway Chrome-for-Testing profile. Does not touch other Chrome sessions.
+Checks the relay's token handling, then runs a throwaway Chrome-for-Testing profile. Does not touch other Chrome sessions.
 
 ```bash
-npm test
+npm test                  # both (set CHROME_PATH if Chrome isn't found)
+node test/auth-test.mjs   # relay only, no browser needed
 ```
 
 ## Layout
@@ -257,12 +263,22 @@ manifest version: `GET /status` → `extension.version`. To push changes:
    `node scripts/reload-extension.mjs <debugPort>` (surgical, tabs
    untouched); if that leaves the SW dead, recover with
    `node scripts/ext-diagnose.mjs <debugPort> --recover`
-   (uninstall + loadUnpacked — the reliable path).
+   (uninstall + loadUnpacked + pair again — the reliable path).
    Browsers without a debug port need a manual reload (⟳ on
    `chrome://extensions` / `edge://extensions`) or a browser restart —
    and a restart alone may NOT be enough, the SW cache survives it.
 4. Verify `GET /status` shows the new version AND a live ref-click returns
    `via:"cdp"`.
+
+### Updating from 1.0.5 or earlier
+
+Update the relay and the extension together. The relay used to accept any
+`/extension` client and send it the token. Now the extension must already have
+the token, so if the popup says **Relay refused the token**, pair it as in
+[Install](#install).
+
+If anything you don't trust could reach the old relay, make a new token: delete
+`.token` (or change `FULLCONTROL_TOKEN`), restart the relay and pair again.
 
 ## License
 

@@ -7,6 +7,7 @@ let reconnectTimer = null;
 let heartbeatTimer = null;
 let relayUrl = DEFAULT_RELAY;
 let token = "";
+let version = "";
 let connecting = false;
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -27,6 +28,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     const urlChanged = nextUrl !== relayUrl;
     relayUrl = nextUrl;
     token = nextToken;
+    version = msg.version || "";
     if (urlChanged || !socket || socket.readyState !== WebSocket.OPEN) {
       disconnect();
       connect();
@@ -73,19 +75,18 @@ function connect() {
   }
   socket.onopen = () => {
     connecting = false;
-    chrome.runtime.sendMessage({ channel: "fc-relay", type: "status", connected: true, lastError: "" });
-    send({ type: "hello", role: "extension", token, version: chrome.runtime.getManifest().version });
+    send({ type: "hello", role: "extension", token, version });
     heartbeatTimer = setInterval(() => send({ type: "ping", t: Date.now() }), HEARTBEAT_MS);
   };
   socket.onmessage = (ev) => {
     chrome.runtime.sendMessage({ channel: "fc-relay", type: "message", data: ev.data });
   };
-  socket.onclose = () => {
+  socket.onclose = (ev) => {
     connecting = false;
     socket = null;
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     heartbeatTimer = null;
-    chrome.runtime.sendMessage({ channel: "fc-relay", type: "status", connected: false, lastError: "disconnected" });
+    chrome.runtime.sendMessage({ channel: "fc-relay", type: "status", connected: false, lastError: ev.code === 4001 ? "Relay refused the token" : "disconnected" });
     scheduleReconnect();
   };
   socket.onerror = () => {
@@ -107,8 +108,6 @@ function send(obj) {
   }
 }
 
-chrome.storage.local.get(["relayUrl", "token"], (cfg) => {
-  if (cfg.relayUrl) relayUrl = cfg.relayUrl;
-  if (cfg.token) token = cfg.token;
-  connect();
-});
+// Offscreen documents only get chrome.runtime messaging: chrome.storage and
+// chrome.runtime.getManifest are undefined here. So the service worker sends
+// relayUrl, token and version in a "config" message, which also connects.

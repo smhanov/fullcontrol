@@ -16,8 +16,8 @@ gone when CDP shows NO extension targets at all:
   relay reachable AND health.extensionConnected == false
   AND CDP up AND no chrome-extension://<id> target in /json/list
   for 3 consecutive 10s checks (~30s)
-    -> Extensions.uninstall + Extensions.loadUnpacked (same path as
-       ext-diagnose.mjs --recover). Auto-heals every drop in ~40-60s:
+    -> Extensions.uninstall + Extensions.loadUnpacked, then pair it with the
+       relay again (same path as ext-diagnose.mjs --recover). Auto-heals every drop in ~40-60s:
        offscreen death, chrome-restart non-load, post-crash states.
 
 No lockfile needed: the recover condition is narrow (no live extension targets
@@ -25,6 +25,7 @@ No lockfile needed: the recover condition is narrow (no live extension targets
 the watchdog just does the same idempotent thing twice.
 """
 import json
+import os
 import time
 import urllib.request
 import websocket
@@ -33,6 +34,7 @@ CDP_HTTP = "http://localhost:9224"
 RELAY_HEALTH = "http://localhost:18765/health"
 EXT_PATH = "/home/smhanov/fullcontrol/extension"
 EXT_ID = "jeemcinbgcbicgiiplmjjkdbbdaheffd"  # derived from EXT_PATH (deterministic)
+TOKEN_FILE = os.environ.get("FULLCONTROL_TOKEN_FILE", "/home/smhanov/fullcontrol/.token")
 RECOVER_AFTER = 3  # consecutive failed checks (~30s) before acting
 CHECK_EVERY = 10  # seconds
 
@@ -57,6 +59,26 @@ def extension_targets():
 def cdp_json(path):
     with urllib.request.urlopen(CDP_HTTP + path, timeout=5) as r:
         return json.loads(r.read().decode())
+
+def pair_extension(ext_id):
+    """Save the relay token in the extension; uninstalling wiped its storage."""
+    token = os.environ.get("FULLCONTROL_TOKEN")
+    if not token:
+        with open(TOKEN_FILE) as f:
+            token = f.read().strip()
+    sw = next(t for t in cdp_json("/json/list")
+              if t["type"] == "service_worker" and ext_id in t["url"])
+    ws = websocket.create_connection(
+        sw["webSocketDebuggerUrl"], suppress_origin=True, timeout=15)
+    try:
+        ws.send(json.dumps({"id": 1, "method": "Extensions.setStorageItems", "params": {
+            "id": ext_id, "storageArea": "local", "values": {"token": token}}}))
+        resp = json.loads(ws.recv())
+        if "error" in resp:
+            raise RuntimeError(resp["error"]["message"])
+        print("paired with the relay", flush=True)
+    finally:
+        ws.close()
 
 def recover_extension():
     """Uninstall + loadUnpacked: clears stale registration, fresh SW+offscreen."""
@@ -84,6 +106,9 @@ def recover_extension():
         res = send("Extensions.loadUnpacked", {"path": EXT_PATH})
         ext_id = (res.get("result") or {}).get("id")
         print(f"loadUnpacked: {ext_id or res.get('error', {}).get('message', 'no id')}", flush=True)
+        if ext_id:
+            time.sleep(1)
+            pair_extension(ext_id)
         return bool(ext_id)
     finally:
         ws.close()
